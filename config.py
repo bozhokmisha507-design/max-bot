@@ -21,9 +21,9 @@ class Config:
     AITUNNEL_IMAGE_MODEL = os.getenv("AITUNNEL_IMAGE_MODEL", "gemini-3.1-flash-image-preview")
 
     # ==================== ЮKassa ====================
-    YKASSA_SHOP_ID = int(os.getenv("YKASSA_SHOP_ID", "0"))
-    YKASSA_SECRET_KEY = os.getenv("YKASSA_SECRET_KEY", "")
-    YKASSA_RETURN_URL = os.getenv("YKASSA_RETURN_URL", "https://max.ru")
+    YOOKASSA_SHOP_ID = os.getenv("YOOKASSA_SHOP_ID", "")
+    YOOKASSA_SECRET_KEY = os.getenv("YOOKASSA_SECRET_KEY", "")
+    YOOKASSA_RETURN_URL = os.getenv("YOOKASSA_RETURN_URL", "https://max.ru")
 
     # ==================== БД ====================
     DATABASE_URL = os.getenv("MAX_DATABASE_URL", "")
@@ -166,6 +166,10 @@ class Config:
             raise ValueError("MAX_BOT_TOKEN не задан в .env")
         if not cls.AITUNNEL_API_KEY:
             raise ValueError("AITUNNEL_API_KEY не задан в .env")
+        if not cls.YOOKASSA_SHOP_ID:
+            raise ValueError("YOOKASSA_SHOP_ID не задан в переменных окружения")
+        if not cls.YOOKASSA_SECRET_KEY:
+            raise ValueError("YOOKASSA_SECRET_KEY не задан в переменных окружения")
 
     @classmethod
     def ensure_dirs(cls):
