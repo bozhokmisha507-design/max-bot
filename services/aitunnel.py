@@ -12,6 +12,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
+
 class AITunnelService:
     # Константы тайм-аутов (в секундах)
     TIMEOUT_GEMINI = 90
@@ -20,6 +21,7 @@ class AITunnelService:
     TIMEOUT_COUPLE = 180
     TIMEOUT_VIDEO_CREATE = 180   # создание видео
     TIMEOUT_VIDEO_POLL = 300     # ожидание готовности видео (макс. 5 минут)
+    VIDEO_POLL_INTERVAL = 5      # интервал между опросами статуса
 
     def __init__(self, model_type: str = "gemini", quality: str = "medium", size: str = "1536x1024"):
         self.api_key = Config.AITUNNEL_API_KEY
@@ -31,8 +33,8 @@ class AITunnelService:
     # ---------- Вспомогательный метод для повторных попыток (JSON) ----------
     async def _post_with_retry(self, session, url, headers, json_payload, timeout, retries=2):
         """
-        Выполняет POST-запрос с повторными попытками при ошибках сети/тайм-ауте.
-        Возвращает обработанный ответ (JSON) или None.
+        Выполняет POST-запрос с повторными попытками при ошибках сети/тайм-ауте/5xx.
+        4xx не повторяем — ответ не изменится.
         """
         delay = 1.5
         for attempt in range(retries + 1):
@@ -40,11 +42,15 @@ class AITunnelService:
                 async with session.post(url, headers=headers, json=json_payload, timeout=timeout) as resp:
                     if resp.status == 200:
                         return await resp.json()
-                    else:
-                        error_text = await resp.text()
-                        logger.error(f"Попытка {attempt+1}: HTTP {resp.status} - {error_text[:200]}")
-                        if attempt == retries:
-                            return None
+                    error_text = await resp.text()
+                    logger.error(f"Попытка {attempt+1}: HTTP {resp.status} - {error_text[:200]}")
+                    if resp.status < 500:
+                        # 4xx — повторять бесполезно
+                        return None
+                    if attempt == retries:
+                        return None
+                    await asyncio.sleep(delay)
+                    delay *= 2
             except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                 logger.error(f"Попытка {attempt+1} не удалась: {type(e).__name__}: {e}")
                 if attempt == retries:
@@ -192,7 +198,7 @@ class AITunnelService:
                         "modalities": ["image", "text"],
                         "max_tokens": 1000,
                         "seed": random.randint(1, 1000000),
-                        "candidate_count": 1   # Генерируем ровно одно фото
+                        "candidate_count": 1
                     }
                     result = await self._post_with_retry(
                         session,
@@ -208,13 +214,13 @@ class AITunnelService:
                             for img in message['images']:
                                 if 'image_url' in img and 'url' in img['image_url']:
                                     results.append(img['image_url']['url'])
-                                    break   # берём только первое (хотя candidate_count=1)
+                                    break
                         elif 'content' in message and message['content'].startswith('data:image'):
                             results.append(message['content'])
                         else:
                             logger.warning("⚠️ Нет изображения в ответе Gemini")
                     else:
-                        logger.error(f"Ошибка Gemini: ответ пуст или некорректен")
+                        logger.error("Ошибка Gemini: ответ пуст или некорректен")
             except Exception as e:
                 logger.error(f"❌ Ошибка генерации Gemini после всех попыток: {e}", exc_info=True)
 
@@ -230,7 +236,7 @@ class AITunnelService:
                     form_data.add_field('prompt', prompt)
                     form_data.add_field('quality', self.quality)
                     form_data.add_field('size', self.size)
-                    form_data.add_field('n', '1')                     # Только одно изображение
+                    form_data.add_field('n', '1')
                     form_data.add_field('seed', str(random.randint(1, 1000000)))
 
                     headers = {"Authorization": f"Bearer {self.api_key}"}
@@ -302,7 +308,7 @@ class AITunnelService:
                         "modalities": ["image", "text"],
                         "max_tokens": 3000,
                         "seed": random.randint(1, 1000000),
-                        "candidate_count": 1   # Генерируем ровно одно фото
+                        "candidate_count": 1
                     }
                     result = await self._post_with_retry(
                         session,
@@ -324,16 +330,24 @@ class AITunnelService:
                                     break
                         elif 'content' in message and message['content'].startswith('data:image'):
                             results.append(message['content'])
+                        else:
+                            logger.warning("⚠️ Нет изображения в ответе Nano Banana")
+                    else:
+                        logger.error("Ошибка Nano Banana: ответ пуст или некорректен")
             except Exception as e:
                 logger.error(f"❌ Ошибка при генерации Nano Banana Pro: {e}", exc_info=True)
 
+        if not results:
+            logger.warning("⚠️ Модель не вернула ни одного изображения. Проверьте формат ответа API.")
         logger.info(f"✅ Генерация завершена, получено {len(results)} фото")
         return results
 
     # ---------- КАСТОМНАЯ ГЕНЕРАЦИЯ (произвольный промпт) ----------
     async def generate_custom_photo(self, user_photo_paths: list, prompt: str, num_images: int = 1) -> list:
         """Генерация одного фото по произвольному промпту через GPT Image High."""
-        num_images = 1
+        num_images = 1  # параметр оставлен для совместимости, всегда генерируем одно
+        results = []
+
         try:
             if not user_photo_paths:
                 logger.error("❌ Список фото пользователя пуст")
@@ -352,55 +366,53 @@ class AITunnelService:
                 logger.error("❌ Ни одно из фото пользователя не найдено на диске")
                 return []
 
-            results = []
-            try:
-                async with aiohttp.ClientSession() as session:
-                    form_data = aiohttp.FormData()
-                    form_data.add_field('model', 'gpt-image-1.5')
-                    with open(ref_photo_path, 'rb') as f:
-                        image_bytes = f.read()
-                    form_data.add_field('image[]', image_bytes, filename='photo.jpg', content_type='image/jpeg')
-                    form_data.add_field('prompt', prompt)
-                    form_data.add_field('quality', self.quality)
-                    form_data.add_field('size', self.size)
-                    form_data.add_field('n', '1')
-                    form_data.add_field('seed', str(random.randint(1, 1000000)))
+            async with aiohttp.ClientSession() as session:
+                form_data = aiohttp.FormData()
+                form_data.add_field('model', 'gpt-image-1.5')
+                with open(ref_photo_path, 'rb') as f:
+                    image_bytes = f.read()
+                form_data.add_field('image[]', image_bytes, filename='photo.jpg', content_type='image/jpeg')
+                form_data.add_field('prompt', prompt)
+                form_data.add_field('quality', self.quality)
+                form_data.add_field('size', self.size)
+                form_data.add_field('n', '1')
+                form_data.add_field('seed', str(random.randint(1, 1000000)))
 
-                    headers = {"Authorization": f"Bearer {self.api_key}"}
-                    for attempt in range(3):
-                        try:
-                            async with session.post(
-                                f"{self.base_url}/images/edits",
-                                headers=headers,
-                                data=form_data,
-                                timeout=aiohttp.ClientTimeout(total=self.TIMEOUT_GPT)
-                            ) as resp:
-                                if resp.status == 200:
-                                    data = await resp.json()
-                                    if 'data' in data:
-                                        for item in data['data']:
-                                            if 'b64_json' in item:
-                                                results.append(f"data:image/png;base64,{item['b64_json']}")
-                                            elif 'url' in item:
-                                                results.append(item['url'])
-                                        break
-                                else:
-                                    error_text = await resp.text()
-                                    logger.error(f"Попытка {attempt+1}: GPT custom ошибка {resp.status}")
-                                    if attempt == 2:
-                                        logger.error("Кастомная генерация не удалась после 3 попыток")
-                        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                            logger.error(f"Попытка {attempt+1}: сеть/тайм-аут custom GPT: {e}")
-                            if attempt == 2:
-                                raise
-                            await asyncio.sleep(1.5 * (2 ** attempt))
-            except Exception as e:
-                logger.error(f"❌ Ошибка при генерации кастомного фото: {e}", exc_info=True)
-            logger.info(f"✅ Кастомная генерация завершена, получено {len(results)} фото")
-            return results
+                headers = {"Authorization": f"Bearer {self.api_key}"}
+                for attempt in range(3):
+                    try:
+                        async with session.post(
+                            f"{self.base_url}/images/edits",
+                            headers=headers,
+                            data=form_data,
+                            timeout=aiohttp.ClientTimeout(total=self.TIMEOUT_GPT)
+                        ) as resp:
+                            if resp.status == 200:
+                                data = await resp.json()
+                                if 'data' in data:
+                                    for item in data['data']:
+                                        if 'b64_json' in item:
+                                            results.append(f"data:image/png;base64,{item['b64_json']}")
+                                        elif 'url' in item:
+                                            results.append(item['url'])
+                                    break
+                            else:
+                                error_text = await resp.text()
+                                logger.error(f"Попытка {attempt+1}: GPT custom ошибка {resp.status} - {error_text[:200]}")
+                                if attempt == 2:
+                                    logger.error("Кастомная генерация не удалась после 3 попыток")
+                    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                        logger.error(f"Попытка {attempt+1}: сеть/тайм-аут custom GPT: {e}")
+                        if attempt == 2:
+                            raise
+                        await asyncio.sleep(1.5 * (2 ** attempt))
         except Exception as e:
-            logger.error(f"❌ Общая ошибка в generate_custom_photo: {e}", exc_info=True)
-            return []
+            logger.error(f"❌ Ошибка при генерации кастомного фото: {e}", exc_info=True)
+
+        if not results:
+            logger.warning("⚠️ Кастомная генерация: модель не вернула изображений")
+        logger.info(f"✅ Кастомная генерация завершена, получено {len(results)} фото")
+        return results
 
     # ---------- ПАРНЫЕ ФОТО через Nano Banana Pro ----------
     async def generate_couple_photo_nanobanana(
@@ -408,9 +420,13 @@ class AITunnelService:
         male_photo_path: str,
         female_photo_path: str,
         prompt: str,
-        resolution: str = "2K"
+        resolution: str = "2K",
     ) -> list:
-        """Генерация одного парного фото."""
+        """Генерация одного парного фото.
+
+        Параметр `resolution` оставлен для совместимости с существующим кодом,
+        но в текущей реализации API его не использует.
+        """
         try:
             with open(male_photo_path, "rb") as f:
                 male_data = base64.b64encode(f.read()).decode("utf-8")
@@ -446,7 +462,7 @@ class AITunnelService:
                     "modalities": ["image", "text"],
                     "max_tokens": 3000,
                     "seed": random.randint(1, 1000000),
-                    "candidate_count": 1   # Одно парное фото
+                    "candidate_count": 1
                 }
                 result = await self._post_with_retry(
                     session,
@@ -469,6 +485,8 @@ class AITunnelService:
                                 break
                     elif 'content' in message and message['content'] and message['content'].startswith('data:image'):
                         images.append(message['content'])
+                    if not images:
+                        logger.warning("⚠️ Парное фото: модель не вернула изображений")
                     return images
                 else:
                     logger.error("Ошибка генерации парного фото: пустой ответ")
@@ -478,9 +496,12 @@ class AITunnelService:
             return []
 
     # ---------- ВИДЕО Sora 2 Pro (Image-to-Video) ----------
-    async def generate_video_sora_i2v(self, image_paths: list, prompt: str, size: str = "1280x720", duration: int = 4) -> bytes | None:
+    async def generate_video_sora_i2v(self, image_paths: list, prompt: str, size: str = "1280x720", duration: int = 4) -> Optional[bytes]:
         """Генерация видео из изображения (всегда одно видео)."""
-        # Код метода остаётся без изменений (он уже возвращает одно видео)
+        if not image_paths:
+            logger.error("❌ Нет изображений для генерации видео (sora)")
+            return None
+
         try:
             allowed = [4, 8, 12]
             if duration not in allowed:
@@ -508,12 +529,10 @@ class AITunnelService:
                 "prompt": prompt,
                 "size": size,
                 "seconds": seconds_str,
-                "input_reference": {
-                    "image_url": data_url
-                }
+                "input_reference": {"image_url": data_url}
             }
 
-            logger.info(f"Отправляем запрос на создание видео, duration={duration} сек")
+            logger.info(f"Отправляем запрос на создание видео (sora), duration={duration} сек")
 
             video_id = None
             async with aiohttp.ClientSession() as session:
@@ -539,13 +558,15 @@ class AITunnelService:
                         if attempt == 2:
                             return None
                         await asyncio.sleep(1.5 * (2 ** attempt))
+
                 if not video_id:
                     logger.error("Не удалось получить video_id после всех попыток")
                     return None
 
                 # Ожидание готовности видео
-                for attempt in range(60):
-                    await asyncio.sleep(5)
+                max_attempts = self.TIMEOUT_VIDEO_POLL // self.VIDEO_POLL_INTERVAL
+                for attempt in range(max_attempts):
+                    await asyncio.sleep(self.VIDEO_POLL_INTERVAL)
                     try:
                         async with session.get(
                             f"{self.base_url}/videos/{video_id}",
@@ -581,29 +602,28 @@ class AITunnelService:
                 logger.error(f"Таймаут ожидания видео {video_id}")
                 return None
         except Exception as e:
-            logger.error(f"❌ Ошибка при генерации видео: {e}", exc_info=True)
+            logger.error(f"❌ Ошибка при генерации видео (sora): {e}", exc_info=True)
             return None
 
     # ---------- УНИВЕРСАЛЬНАЯ ГЕНЕРАЦИЯ ВИДЕО (поддержка любых моделей) ----------
-    async def generate_video_generic(self, model: str, image_paths: list, prompt: str, size: str, duration: int = 4) -> Optional[bytes]:
+    async def generate_videos_generic(self, model: str, image_paths: list, prompt: str, size: str, duration: int = 4) -> Optional[bytes]:
         """Универсальная генерация одного видео для любой модели."""
-        # Код метода остаётся без изменений – он возвращает одно видео
         if not image_paths:
             logger.error("❌ Нет изображений для генерации видео")
             return None
-        
+
         image_path = image_paths[0]
         if not os.path.exists(image_path):
             logger.error(f"❌ Файл не найден: {image_path}")
             return None
-        
+
         try:
             with open(image_path, "rb") as f:
                 image_data = base64.b64encode(f.read()).decode('utf-8')
         except Exception as e:
             logger.error(f"❌ Ошибка кодирования изображения: {e}")
             return None
-        
+
         url = f"{self.base_url}/videos"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -616,9 +636,9 @@ class AITunnelService:
             "size": size,
             "duration": duration
         }
-        
+
         logger.info(f"Запрос на создание видео: модель={model}, size={size}, duration={duration} сек")
-        
+
         async with aiohttp.ClientSession() as session:
             job = None
             for attempt in range(3):
@@ -635,21 +655,21 @@ class AITunnelService:
                     if attempt == 2:
                         return None
                     await asyncio.sleep(1.5 * (2 ** attempt))
-            
+
             if not job:
                 logger.error("Не удалось создать видео-задание после всех попыток")
                 return None
-            
+
             job_id = job.get("id")
             polling_url = job.get("polling_url")
             if not polling_url:
                 logger.error("Ответ не содержит polling_url")
                 return None
             logger.info(f"Видео-задание создано: id={job_id}, polling_url={polling_url}")
-            
-            max_attempts = 60
+
+            max_attempts = self.TIMEOUT_VIDEO_POLL // self.VIDEO_POLL_INTERVAL
             for attempt in range(max_attempts):
-                await asyncio.sleep(5)
+                await asyncio.sleep(self.VIDEO_POLL_INTERVAL)
                 try:
                     async with session.get(polling_url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                         if resp.status != 200:
@@ -659,7 +679,8 @@ class AITunnelService:
                         status = status_data.get("status")
                         logger.info(f"Статус видео: {status} (прогресс: {status_data.get('progress', 'N/A')})")
                         if status == "completed":
-                            video_url = status_data.get("unsigned_urls", [None])[0]
+                            unsigned_urls = status_data.get("unsigned_urls") or []
+                            video_url = unsigned_urls[0] if unsigned_urls else None
                             if video_url:
                                 async with session.get(video_url, headers=headers, timeout=aiohttp.ClientTimeout(total=60)) as video_resp:
                                     if video_resp.status == 200:
@@ -679,14 +700,13 @@ class AITunnelService:
                 except Exception as e:
                     logger.warning(f"Ошибка при опросе статуса: {e}")
                     continue
-            
+
             logger.error("Таймаут ожидания видео")
             return None
 
     # ---------- ГЕНЕРАЦИЯ ВИДЕО ЧЕРЕЗ Wan 2.7 (с поддержкой Image-to-Video) ----------
     async def generate_video_wan27(self, prompt: str, size: str = "1280x720", duration: int = 4, image_paths: Optional[list] = None) -> Optional[bytes]:
         """Генерация одного видео через Wan 2.7."""
-        # Код метода уже возвращает одно видео, изменений не требуется
         url = f"{self.base_url}/videos"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -699,7 +719,6 @@ class AITunnelService:
             "duration": duration
         }
 
-        # Добавляем изображение, если есть
         if image_paths and len(image_paths) > 0:
             first_image = image_paths[0]
             if os.path.exists(first_image):
@@ -745,9 +764,9 @@ class AITunnelService:
             job_id = job.get("id")
             logger.info(f"Wan 2.7 задание {job_id}, polling_url={polling_url}")
 
-            max_attempts = 60
+            max_attempts = self.TIMEOUT_VIDEO_POLL // self.VIDEO_POLL_INTERVAL
             for attempt in range(max_attempts):
-                await asyncio.sleep(5)
+                await asyncio.sleep(self.VIDEO_POLL_INTERVAL)
                 try:
                     async with session.get(polling_url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as resp:
                         if resp.status != 200:
@@ -757,7 +776,8 @@ class AITunnelService:
                         status = status_data.get("status")
                         logger.info(f"Статус Wan 2.7: {status} (прогресс: {status_data.get('progress', 'N/A')})")
                         if status == "completed":
-                            video_url = status_data.get("unsigned_urls", [None])[0]
+                            unsigned_urls = status_data.get("unsigned_urls") or []
+                            video_url = unsigned_urls[0] if unsigned_urls else None
                             if video_url:
                                 async with session.get(video_url, headers=headers, timeout=aiohttp.ClientTimeout(total=60)) as video_resp:
                                     if video_resp.status == 200:
