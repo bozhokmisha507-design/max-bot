@@ -19,6 +19,15 @@ Configuration.configure(
     Config.YOOKASSA_SECRET_KEY,
 )
 
+# === ДИАГНОСТИКА: что реально доходит до SDK ===
+logger.info(
+    "YooKassa debug: shop_id=%r, secret_len=%d, secret_prefix=%r, auth_token=%r",
+    Config.YOOKASSA_SHOP_ID,
+    len(Config.YOOKASSA_SECRET_KEY or ""),
+    str(Config.YOOKASSA_SECRET_KEY or "")[:5],
+    Configuration.auth_token,
+)
+
 
 def create_payment(
     amount: float,
