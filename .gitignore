@@ -14,7 +14,6 @@ env/
 .pytest_cache/
 
 # Сертификаты
-certs/
 
 # Пользовательские файлы
 uploads/
@@ -26,3 +25,6 @@ outputs/
 # IDE
 .idea/
 .vscode/
+# Windows
+desktop.ini
+Thumbs.db
