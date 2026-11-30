@@ -18,12 +18,23 @@ async def yookassa_webhook_handler(request):
     try:
         data = await request.json()
     except Exception:
+        logger.warning("Вебхук ЮKassa: невалидный JSON")
         return web.Response(status=400, text="Invalid JSON")
+
+    logger.info("📥 Получен вебхук ЮKassa: event=%s", data.get("event"))
 
     client: MaxClient = request.app["client"]
     db = request.app["db"]
-    from handlers.payment import process_yookassa_webhook
-    asyncio.create_task(process_yookassa_webhook(data, client, db))
+
+    # Обрабатываем в фоне, но с логированием ошибок
+    async def _run():
+        try:
+            from handlers.payment import process_yookassa_webhook
+            await process_yookassa_webhook(data, client, db)
+        except Exception as e:
+            logger.error(f"Ошибка обработки вебхука ЮKassa: {e}", exc_info=True)
+
+    asyncio.create_task(_run())
     return web.Response(text="OK")
 
 
@@ -32,12 +43,29 @@ async def start_webhook_server(client: MaxClient, db):
     app["client"] = client
     app["db"] = db
     app.router.add_get("/health", health_handler)
+
+    # Регистрируем ОБА пути — и тот, что в ЮKassa, и старый
+    app.router.add_post("/webhook", yookassa_webhook_handler)
     app.router.add_post("/yookassa-webhook", yookassa_webhook_handler)
 
-    port = Config.MAX_WEBHOOK_PORT
+    # Порт: приоритет у PORT от Bothost, fallback — 8080
+    port_env = os.getenv("PORT")
+    logger.info(
+        "PORT env = %r, MAX_WEBHOOK_PORT = %r",
+        port_env,
+        Config.MAX_WEBHOOK_PORT,
+    )
+    if port_env:
+        port = int(port_env)
+    else:
+        # 8080 — типовой порт для веб-приложений на Bothost.
+        # Если в панели бота указан другой порт — задайте
+        # переменную PORT в панели или измените это значение.
+        port = 8080
+
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
-    logger.info(f"🌐 Веб-сервер запущен на порту {port}")
+    logger.info(f"🌐 Веб-сервер запущен на 0.0.0.0:{port}")
     return runner
