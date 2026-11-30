@@ -191,6 +191,15 @@ async def process_yookassa_webhook(data: dict, client: MaxClient, db):
         logger.error(f"Не удалось определить user_id для {label}")
         return
 
+    # ЮKassa хранит metadata как JSON: числа могут приходить строкой.
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        logger.error(f"Некорректный user_id=%r в платеже {label}", user_id)
+        return
+
+    logger.info(f"Обработка вебхука: label={label}, user_id={user_id}")
+
     if label.startswith("tokens20_"):
         await db.add_tokens(user_id, 20)
         await client.send_message(user_id=user_id,
