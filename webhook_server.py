@@ -48,7 +48,7 @@ async def start_webhook_server(client: MaxClient, db):
     app.router.add_post("/webhook", yookassa_webhook_handler)
     app.router.add_post("/yookassa-webhook", yookassa_webhook_handler)
 
-    # Порт: приоритет у PORT от Bothost, fallback — 8080
+    # Порт: приоритет у PORT от Bothost, fallback — 3000
     port_env = os.getenv("PORT")
     logger.info(
         "PORT env = %r, MAX_WEBHOOK_PORT = %r",
@@ -58,10 +58,11 @@ async def start_webhook_server(client: MaxClient, db):
     if port_env:
         port = int(port_env)
     else:
-        # 8080 — типовой порт для веб-приложений на Bothost.
-        # Если в панели бота указан другой порт — задайте
-        # переменную PORT в панели или измените это значение.
-        port = 8080
+        logger.warning(
+            "Переменная PORT не задана. Использую fallback 3000. "
+            "Убедитесь, что в панели Bothost в поле «Порт» указано то же число."
+        )
+        port = 3000
 
     runner = web.AppRunner(app)
     await runner.setup()
