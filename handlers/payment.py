@@ -59,8 +59,33 @@ async def send_video(client: MaxClient, *, user_id: int, chat_id: int | None,
             os.remove(file_path)
 
 
+async def _check_user_photos(client: MaxClient, *, user_id: int, chat_id: int | None,
+                              db) -> bool:
+    """Проверяет, что фото пользователя реально есть на диске.
+    Если нет — отправляет сообщение и возвращает False."""
+    photo_paths = await db.get_user_photos(user_id, "input")
+    existing = [p for p in photo_paths if p and os.path.exists(p)]
+    if not existing:
+        logger.warning(f"У пользователя {user_id} нет фото на диске "
+                       f"(в БД {len(photo_paths)} записей)")
+        await client.send_message(
+            user_id=user_id, chat_id=chat_id,
+            text=("❌ Ваши фото не найдены на сервере "
+                  "(возможно, они были удалены при обновлении).\n\n"
+                  "Пожалуйста, загрузите их заново через «📤 Загрузить фото», "
+                  "затем повторите оплату."),
+            attachments=main_menu_keyboard(),
+        )
+        return False
+    return True
+
+
 async def create_single_payment(client: MaxClient, *, user_id: int, chat_id: int,
                                  db, style_key: str, model: str):
+    # Проверяем наличие фото ДО создания платежа
+    if not await _check_user_photos(client, user_id=user_id, chat_id=chat_id, db=db):
+        return
+
     if model == "gpt":
         amount = Config.PRICE_PREMIUM
     elif model == "nanobanana":
@@ -92,6 +117,7 @@ async def create_single_payment(client: MaxClient, *, user_id: int, chat_id: int
 
 
 async def create_tokens_payment(client: MaxClient, *, user_id: int, chat_id: int, db):
+    # Фото не нужны — пакет жетонов можно купить без селфи
     amount = Config.PRICE_20_TOKENS
     label = f"tokens20_{user_id}_{uuid.uuid4().hex[:8]}"
     await db.create_order(user_id, label, amount, data={"token_pack": 20})
@@ -129,10 +155,18 @@ async def generate_paid_photo(client: MaxClient, *, user_id: int, chat_id: int |
                                   text="❌ Стиль не найден.")
         return
 
+    # Проверяем, что фото реально на диске (могли пропасть после редеплоя)
     photo_paths = await db.get_user_photos(user_id, "input")
-    if not photo_paths:
-        await client.send_message(user_id=user_id, chat_id=chat_id,
-                                  text="❌ Не найдены фото. Загрузите через «📤 Загрузить фото».")
+    existing = [p for p in photo_paths if p and os.path.exists(p)]
+    if not existing:
+        logger.error(f"Заказ {label}: фото пользователя {user_id} не найдены на диске")
+        await client.send_message(
+            user_id=user_id, chat_id=chat_id,
+            text=("❌ Ваши фото были удалены с сервера после оплаты. "
+                  "Деньги сохранены — загрузите фото заново и напишите в поддержку, "
+                  "мы повторим генерацию без новой оплаты."),
+        )
+        # заказ НЕ помечаем обработанным — его можно перезапустить через retry_order
         return
 
     gender = await db.get_user_gender(user_id)
@@ -149,7 +183,7 @@ async def generate_paid_photo(client: MaxClient, *, user_id: int, chat_id: int |
         return
 
     results = await service.generate_photos(
-        user_photo_paths=photo_paths, style_key=style_key,
+        user_photo_paths=existing, style_key=style_key,
         num_images=1, gender=gender,
     )
 
@@ -166,6 +200,23 @@ async def generate_paid_photo(client: MaxClient, *, user_id: int, chat_id: int |
     await db.mark_order_processed(label)
     await client.send_message(user_id=user_id, chat_id=chat_id,
                               text="👇 Главное меню:", attachments=main_menu_keyboard())
+
+
+async def retry_order(client: MaxClient, *, user_id: int, label: str, db):
+    """Повторный запуск генерации для уже оплаченного заказа.
+    Используется админом через /retry_order <label>."""
+    if await db.is_order_processed(label):
+        await client.send_message(user_id=user_id,
+                                   text=f"Заказ {label} уже обработан.")
+        return
+    order_data = await db.get_order_data(label)
+    if not order_data:
+        await client.send_message(user_id=user_id,
+                                   text=f"Нет данных для {label}.")
+        return
+    logger.info(f"Повторный запуск заказа {label} для user {user_id}")
+    await generate_paid_photo(client, user_id=user_id, chat_id=None,
+                              db=db, label=label, order_data=order_data)
 
 
 async def process_yookassa_webhook(data: dict, client: MaxClient, db):
