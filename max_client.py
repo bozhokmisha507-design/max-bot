@@ -226,17 +226,33 @@ class MaxClient:
 
 
 def build_ssl_context() -> Optional[ssl.SSLContext]:
+    """
+    Возвращает SSL-контекст, который доверяет:
+      - стандартным корневым CA (certifi / системное хранилище) —
+        для i.oneme.ru и других публичных хостов;
+      - корневому сертификату Минцифры — для platform-api2.max.ru.
+    """
     if not Config.MAX_SSL_VERIFY:
         logger.warning("SSL-проверка отключена (только для отладки!)")
         return None
 
+    # 1. Базовый контекст с системными/публичными CA (GlobalSign, Let's Encrypt и т.п.)
+    ctx = ssl.create_default_context()
+
+    # 2. ДОПОЛНИТЕЛЬНО подгружаем сертификат Минцифры.
+    #    load_verify_locations() добавляет, а не заменяет текущий набор CA.
     cert_path = "certs/russian_trusted_root_ca.pem"
-    try:
-        ctx = ssl.create_default_context(cafile=cert_path)
-        logger.info(f"SSL-контекст создан с сертификатом: {cert_path}")
-        return ctx
-    except FileNotFoundError:
+    if os.path.exists(cert_path):
+        try:
+            ctx.load_verify_locations(cafile=cert_path)
+            logger.info(f"SSL-контекст: добавлен сертификат Минцифры ({cert_path})")
+        except ssl.SSLError as e:
+            logger.error(f"Не удалось загрузить сертификат Минцифры из {cert_path}: {e}")
+    else:
         logger.warning(
-            f"Сертификат {cert_path} не найден. Используется системное хранилище."
+            f"Сертификат {cert_path} не найден. "
+            "platform-api2.max.ru может быть недоступен. "
+            "Используется только системное хранилище."
         )
-        return ssl.create_default_context()
+
+    return ctx
