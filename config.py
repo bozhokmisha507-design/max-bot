@@ -18,7 +18,7 @@ class Config:
 
     # ==================== AI Tunnel ====================
     AITUNNEL_API_KEY = os.getenv("AITUNNEL_API_KEY", "")
-    AITUNNEL_IMAGE_MODEL = os.getenv("AITUNNEL_IMAGE_MODEL", "gemini-3.1-flash-image-preview")
+    AITUNNEL_IMAGE_MODEL = os.getenv("AITUNNEL_IMAGE_MODEL", "gemini-3.1-flash-image")
 
     # ==================== ЮKassa ====================
     YOOKASSA_SHOP_ID = os.getenv("YOOKASSA_SHOP_ID", "")
