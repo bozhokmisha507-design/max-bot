@@ -169,7 +169,7 @@ class AITunnelService:
         results = []
 
         if self.model_type == "gemini":
-            # ---------- Gemini через chat/completions (одно фото) ----------
+            # ---------- Gemini через /images/generations (image-to-image) ----------
             try:
                 with open(ref_photo_path, "rb") as f:
                     image_data = base64.b64encode(f.read()).decode("utf-8")
@@ -185,44 +185,34 @@ class AITunnelService:
                         "Content-Type": "application/json"
                     }
                     payload = {
-                        "model": Config.AITUNNEL_IMAGE_MODEL,
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "image_url", "image_url": {"url": data_url}},
-                                    {"type": "text", "text": f"Сгенерируй фото на основе этого человека: {prompt}"}
-                                ]
-                            }
+                        "model": Config.AITUNNEL_IMAGE_MODEL,  # gemini-3.1-flash-image
+                        "prompt": prompt,
+                        "input_references": [
+                            {"type": "image_url", "image_url": {"url": data_url}}
                         ],
-                        "modalities": ["image", "text"],
-                        "max_tokens": 1000,
-                        "seed": random.randint(1, 1000000),
-                        "candidate_count": 1
+                        "resolution": "2K",
+                        "aspect_ratio": "16:9",
                     }
                     result = await self._post_with_retry(
                         session,
-                        f"{self.base_url}/chat/completions",
+                        f"{self.base_url}/images/generations",   # ← правильный эндпоинт
                         headers,
                         payload,
                         aiohttp.ClientTimeout(total=self.TIMEOUT_GEMINI),
                         retries=2
                     )
-                    if result and 'choices' in result and result['choices']:
-                        message = result['choices'][0].get('message', {})
-                        if 'images' in message:
-                            for img in message['images']:
-                                if 'image_url' in img and 'url' in img['image_url']:
-                                    results.append(img['image_url']['url'])
-                                    break
-                        elif 'content' in message and message['content'].startswith('data:image'):
-                            results.append(message['content'])
+                    if result and "data" in result:
+                        for item in result["data"]:
+                            b64 = item.get("b64_json")
+                            if b64:
+                                results.append(f"data:image/png;base64,{b64}")
+                                break
                         else:
-                            logger.warning("⚠️ Нет изображения в ответе Gemini")
+                            logger.warning("⚠️ В ответе /images/generations нет b64_json")
                     else:
-                        logger.error("Ошибка Gemini: ответ пуст или некорректен")
+                        logger.error("Ошибка Gemini (images/generations): ответ пуст или некорректен")
             except Exception as e:
-                logger.error(f"❌ Ошибка генерации Gemini после всех попыток: {e}", exc_info=True)
+                logger.error(f"❌ Ошибка генерации Gemini через /images/generations: {e}", exc_info=True)
 
         elif self.model_type == "gpt":
             # ---------- GPT Image через /images/edits (одно фото) ----------
@@ -271,7 +261,7 @@ class AITunnelService:
                 logger.error(f"❌ Ошибка при генерации GPT Image: {e}", exc_info=True)
 
         elif self.model_type == "nanobanana":
-            # ---------- Nano Banana Pro для одиночных фото (одно изображение) ----------
+            # ---------- Nano Banana Pro через /images/generations ----------
             try:
                 with open(ref_photo_path, "rb") as f:
                     image_data = base64.b64encode(f.read()).decode("utf-8")
@@ -296,40 +286,27 @@ class AITunnelService:
                     }
                     payload = {
                         "model": "gemini-3-pro-image-preview",
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "image_url", "image_url": {"url": data_url}},
-                                    {"type": "text", "text": enhanced_prompt}
-                                ]
-                            }
+                        "prompt": enhanced_prompt,
+                        "input_references": [
+                            {"type": "image_url", "image_url": {"url": data_url}}
                         ],
-                        "modalities": ["image", "text"],
-                        "max_tokens": 3000,
-                        "seed": random.randint(1, 1000000),
-                        "candidate_count": 1
+                        "resolution": "2K",
+                        "aspect_ratio": "16:9",
                     }
                     result = await self._post_with_retry(
                         session,
-                        f"{self.base_url}/chat/completions",
+                        f"{self.base_url}/images/generations",
                         headers,
                         payload,
                         aiohttp.ClientTimeout(total=self.TIMEOUT_NANOBANANA),
                         retries=2
                     )
-                    if result and 'choices' in result and result['choices']:
-                        message = result['choices'][0].get('message', {})
-                        if 'images' in message:
-                            for img in message['images']:
-                                if 'image_url' in img and 'url' in img['image_url']:
-                                    results.append(img['image_url']['url'])
-                                    break
-                                elif 'b64_json' in img:
-                                    results.append(f"data:image/png;base64,{img['b64_json']}")
-                                    break
-                        elif 'content' in message and message['content'].startswith('data:image'):
-                            results.append(message['content'])
+                    if result and "data" in result:
+                        for item in result["data"]:
+                            b64 = item.get("b64_json")
+                            if b64:
+                                results.append(f"data:image/png;base64,{b64}")
+                                break
                         else:
                             logger.warning("⚠️ Нет изображения в ответе Nano Banana")
                     else:
@@ -422,16 +399,15 @@ class AITunnelService:
         prompt: str,
         resolution: str = "2K",
     ) -> list:
-        """Генерация одного парного фото.
+        """Генерация одного парного фото."""
 
-        Параметр `resolution` оставлен для совместимости с существующим кодом,
-        но в текущей реализации API его не использует.
-        """
         try:
             with open(male_photo_path, "rb") as f:
                 male_data = base64.b64encode(f.read()).decode("utf-8")
+                male_url = f"data:image/jpeg;base64,{male_data}"
             with open(female_photo_path, "rb") as f:
                 female_data = base64.b64encode(f.read()).decode("utf-8")
+                female_url = f"data:image/jpeg;base64,{female_data}"
 
             enhanced_prompt = (
                 f"{prompt} Ultra-realistic, cinematic lighting, "
@@ -449,45 +425,29 @@ class AITunnelService:
                 }
                 payload = {
                     "model": "gemini-3-pro-image-preview",
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{male_data}"}},
-                                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{female_data}"}},
-                                {"type": "text", "text": enhanced_prompt}
-                            ]
-                        }
+                    "prompt": enhanced_prompt,
+                    "input_references": [
+                        {"type": "image_url", "image_url": {"url": male_url}},
+                        {"type": "image_url", "image_url": {"url": female_url}},
                     ],
-                    "modalities": ["image", "text"],
-                    "max_tokens": 3000,
-                    "seed": random.randint(1, 1000000),
-                    "candidate_count": 1
+                    "resolution": "2K",
+                    "aspect_ratio": "16:9",
                 }
                 result = await self._post_with_retry(
                     session,
-                    f"{self.base_url}/chat/completions",
+                    f"{self.base_url}/images/generations",
                     headers,
                     payload,
                     aiohttp.ClientTimeout(total=self.TIMEOUT_COUPLE),
                     retries=2
                 )
-                if result and 'choices' in result and result['choices']:
-                    message = result['choices'][0].get('message', {})
-                    images = []
-                    if 'images' in message and message['images']:
-                        for img in message['images']:
-                            if 'image_url' in img and 'url' in img['image_url']:
-                                images.append(img['image_url']['url'])
-                                break
-                            elif 'b64_json' in img:
-                                images.append(f"data:image/png;base64,{img['b64_json']}")
-                                break
-                    elif 'content' in message and message['content'] and message['content'].startswith('data:image'):
-                        images.append(message['content'])
-                    if not images:
-                        logger.warning("⚠️ Парное фото: модель не вернула изображений")
-                    return images
+                if result and "data" in result:
+                    for item in result["data"]:
+                        b64 = item.get("b64_json")
+                        if b64:
+                            return [f"data:image/png;base64,{b64}"]
+                    logger.warning("⚠️ Парное фото: в ответе нет b64_json")
+                    return []
                 else:
                     logger.error("Ошибка генерации парного фото: пустой ответ")
                     return []
