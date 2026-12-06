@@ -3,7 +3,6 @@ import base64
 import logging
 import aiohttp
 import asyncio
-import json
 import random
 from PIL import Image
 import io
@@ -15,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 class AITunnelService:
     # Константы тайм-аутов (в секундах)
-    TIMEOUT_GEMINI = 90
+    TIMEOUT_GEMINI = 180         # увеличено с 90: генерация через /images/generations может занимать до 2–3 минут
     TIMEOUT_GPT = 90
     TIMEOUT_NANOBANANA = 180
     TIMEOUT_COUPLE = 180
@@ -45,7 +44,6 @@ class AITunnelService:
                     error_text = await resp.text()
                     logger.error(f"Попытка {attempt+1}: HTTP {resp.status} - {error_text[:200]}")
                     if resp.status < 500:
-                        # 4xx — повторять бесполезно
                         return None
                     if attempt == retries:
                         return None
@@ -61,11 +59,7 @@ class AITunnelService:
 
     # ---------- Одиночные фото (Gemini, GPT, Nano Banana) ----------
     async def generate_photos(self, user_photo_paths: list, style_key: str, num_images: int = 1, gender=None) -> list:
-        """
-        Генерирует ровно одно фото (num_images игнорируется, всегда 1).
-        Возвращает список с одним изображением (в base64 или URL).
-        """
-        # Принудительно устанавливаем num_images = 1, чтобы не было лишних запросов
+        """Генерирует ровно одно фото (num_images игнорируется, всегда 1)."""
         num_images = 1
 
         style = Config.STYLES.get(style_key)
@@ -142,7 +136,6 @@ class AITunnelService:
                 subject = "this person"
             prompt = base_prompt.replace("{token}", subject)
 
-        # Добавляем указание на горизонтальный формат
         if self.model_type in ["gemini", "nanobanana"]:
             prompt += " Landscape orientation, horizontal composition, aspect ratio 16:9, wide format."
 
@@ -152,7 +145,6 @@ class AITunnelService:
             logger.error("❌ Список фото пользователя пуст")
             return []
 
-        # Находим первый существующий файл
         ref_photo_path = None
         for path in user_photo_paths:
             if os.path.exists(path):
@@ -169,7 +161,7 @@ class AITunnelService:
         results = []
 
         if self.model_type == "gemini":
-            # ---------- Gemini через /images/generations (image-to-image) ----------
+            # ---------- Gemini через /images/generations ----------
             try:
                 with open(ref_photo_path, "rb") as f:
                     image_data = base64.b64encode(f.read()).decode("utf-8")
@@ -185,7 +177,7 @@ class AITunnelService:
                         "Content-Type": "application/json"
                     }
                     payload = {
-                        "model": Config.AITUNNEL_IMAGE_MODEL,  # gemini-3.1-flash-image
+                        "model": Config.AITUNNEL_IMAGE_MODEL,
                         "prompt": prompt,
                         "input_references": [
                             {"type": "image_url", "image_url": {"url": data_url}}
@@ -195,7 +187,7 @@ class AITunnelService:
                     }
                     result = await self._post_with_retry(
                         session,
-                        f"{self.base_url}/images/generations",   # ← правильный эндпоинт
+                        f"{self.base_url}/images/generations",
                         headers,
                         payload,
                         aiohttp.ClientTimeout(total=self.TIMEOUT_GEMINI),
@@ -212,14 +204,14 @@ class AITunnelService:
                     else:
                         logger.error("Ошибка Gemini (images/generations): ответ пуст или некорректен")
             except Exception as e:
-                logger.error(f"❌ Ошибка генерации Gemini через /images/generations: {e}", exc_info=True)
+                logger.error(f"❌ Ошибка генерации Gemini: {e}", exc_info=True)
 
         elif self.model_type == "gpt":
-            # ---------- GPT Image через /images/edits (одно фото) ----------
+            # ---------- GPT Image через /images/edits (multipart) ----------
             try:
                 async with aiohttp.ClientSession() as session:
                     form_data = aiohttp.FormData()
-                    form_data.add_field('model', 'gpt-image-1.5')
+                    form_data.add_field('model', Config.AITUNNEL_GPT_IMAGE_MODEL)
                     with open(ref_photo_path, 'rb') as f:
                         image_bytes = f.read()
                     form_data.add_field('image[]', image_bytes, filename='photo.jpg', content_type='image/jpeg')
@@ -285,7 +277,7 @@ class AITunnelService:
                         "Content-Type": "application/json"
                     }
                     payload = {
-                        "model": "gemini-3-pro-image-preview",
+                        "model": Config.AITUNNEL_IMAGE_MODEL_PRO,
                         "prompt": enhanced_prompt,
                         "input_references": [
                             {"type": "image_url", "image_url": {"url": data_url}}
@@ -322,7 +314,7 @@ class AITunnelService:
     # ---------- КАСТОМНАЯ ГЕНЕРАЦИЯ (произвольный промпт) ----------
     async def generate_custom_photo(self, user_photo_paths: list, prompt: str, num_images: int = 1) -> list:
         """Генерация одного фото по произвольному промпту через GPT Image High."""
-        num_images = 1  # параметр оставлен для совместимости, всегда генерируем одно
+        num_images = 1
         results = []
 
         try:
@@ -345,7 +337,7 @@ class AITunnelService:
 
             async with aiohttp.ClientSession() as session:
                 form_data = aiohttp.FormData()
-                form_data.add_field('model', 'gpt-image-1.5')
+                form_data.add_field('model', Config.AITUNNEL_GPT_IMAGE_MODEL)
                 with open(ref_photo_path, 'rb') as f:
                     image_bytes = f.read()
                 form_data.add_field('image[]', image_bytes, filename='photo.jpg', content_type='image/jpeg')
@@ -424,7 +416,7 @@ class AITunnelService:
                     "Content-Type": "application/json"
                 }
                 payload = {
-                    "model": "gemini-3-pro-image-preview",
+                    "model": Config.AITUNNEL_IMAGE_MODEL_PRO,
                     "prompt": enhanced_prompt,
                     "input_references": [
                         {"type": "image_url", "image_url": {"url": male_url}},
@@ -485,7 +477,7 @@ class AITunnelService:
             data_url = f"data:image/jpeg;base64,{image_base64}"
 
             payload = {
-                "model": "sora-2-pro",
+                "model": Config.AITUNNEL_VIDEO_MODEL_SORA,
                 "prompt": prompt,
                 "size": size,
                 "seconds": seconds_str,
@@ -523,7 +515,6 @@ class AITunnelService:
                     logger.error("Не удалось получить video_id после всех попыток")
                     return None
 
-                # Ожидание готовности видео
                 max_attempts = self.TIMEOUT_VIDEO_POLL // self.VIDEO_POLL_INTERVAL
                 for attempt in range(max_attempts):
                     await asyncio.sleep(self.VIDEO_POLL_INTERVAL)
@@ -567,7 +558,9 @@ class AITunnelService:
 
     # ---------- УНИВЕРСАЛЬНАЯ ГЕНЕРАЦИЯ ВИДЕО (поддержка любых моделей) ----------
     async def generate_videos_generic(self, model: str, image_paths: list, prompt: str, size: str, duration: int = 4) -> Optional[bytes]:
-        """Универсальная генерация одного видео для любой модели."""
+        """Универсальная генерация одного видео для любой модели.
+        Параметр model приходит извне (handlers/video.py), здесь НЕ хардкодим имя.
+        """
         if not image_paths:
             logger.error("❌ Нет изображений для генерации видео")
             return None
@@ -673,7 +666,7 @@ class AITunnelService:
             "Content-Type": "application/json"
         }
         payload = {
-            "model": "wan-2.7",
+            "model": Config.AITUNNEL_VIDEO_MODEL_WAN,
             "prompt": prompt,
             "size": size,
             "duration": duration

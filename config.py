@@ -6,27 +6,59 @@ load_dotenv()
 _PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+def _env_str(name: str, default: str = "") -> str:
+    """Возвращает значение переменной окружения или default, если оно пустое/None."""
+    value = os.getenv(name)
+    return value if value else default
+
+
+def _env_int(name: str, default: int) -> int:
+    """Возвращает int из переменной окружения или default, если пусто/невалидно."""
+    value = os.getenv(name)
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    """Возвращает bool из переменной окружения. Принимает true/1/yes/t/y."""
+    value = os.getenv(name)
+    if not value:
+        return default
+    return value.strip().lower() in ("true", "1", "yes", "t", "y")
+
+
 class Config:
     # ==================== MAX API ====================
-    MAX_BOT_TOKEN = os.getenv("MAX_BOT_TOKEN", "")
-    MAX_API_BASE_URL = os.getenv("MAX_API_BASE_URL", "https://platform-api2.max.ru")
-    MAX_POLL_TIMEOUT = int(os.getenv("MAX_POLL_TIMEOUT", "30"))
-    MAX_SSL_VERIFY = os.getenv("MAX_SSL_VERIFY", "true").lower() == "true"
-    MAX_UPDATES_MODE = os.getenv("MAX_UPDATES_MODE", "polling")  # polling | webhook
-    MAX_WEBHOOK_URL = os.getenv("MAX_WEBHOOK_URL", "")
-    MAX_WEBHOOK_PORT = int(os.getenv("MAX_WEBHOOK_PORT", "8443"))
+    MAX_BOT_TOKEN = _env_str("MAX_BOT_TOKEN")
+    MAX_API_BASE_URL = _env_str("MAX_API_BASE_URL", "https://platform-api2.max.ru")
+    MAX_POLL_TIMEOUT = _env_int("MAX_POLL_TIMEOUT", 30)
+    MAX_SSL_VERIFY = _env_bool("MAX_SSL_VERIFY", True)
+    MAX_UPDATES_MODE = _env_str("MAX_UPDATES_MODE", "polling")  # polling | webhook
+    MAX_WEBHOOK_URL = _env_str("MAX_WEBHOOK_URL")
+    MAX_WEBHOOK_PORT = _env_int("MAX_WEBHOOK_PORT", 8443)
 
     # ==================== AI Tunnel ====================
-    AITUNNEL_API_KEY = os.getenv("AITUNNEL_API_KEY", "")
-    AITUNNEL_IMAGE_MODEL = os.getenv("AITUNNEL_IMAGE_MODEL", "gemini-3.1-flash-image")
+    AITUNNEL_API_KEY = _env_str("AITUNNEL_API_KEY")
+
+    # Модели AITunnel. Имена можно переопределить через env-переменные
+    # на Bothost — тогда при смене имён в AITunnel не нужен редеплой.
+    AITUNNEL_IMAGE_MODEL = _env_str("AITUNNEL_IMAGE_MODEL", "gemini-3.1-flash-image")
+    AITUNNEL_IMAGE_MODEL_PRO = _env_str("AITUNNEL_IMAGE_MODEL_PRO", "gemini-3-pro-image")
+    AITUNNEL_GPT_IMAGE_MODEL = _env_str("AITUNNEL_GPT_IMAGE_MODEL", "gpt-image-1.5")
+    AITUNNEL_VIDEO_MODEL_SORA = _env_str("AITUNNEL_VIDEO_MODEL_SORA", "sora-2-pro")
+    AITUNNEL_VIDEO_MODEL_WAN = _env_str("AITUNNEL_VIDEO_MODEL_WAN", "wan-2.7")
 
     # ==================== ЮKassa ====================
-    YOOKASSA_SHOP_ID = os.getenv("YOOKASSA_SHOP_ID", "")
-    YOOKASSA_SECRET_KEY = os.getenv("YOOKASSA_SECRET_KEY", "")
-    YOOKASSA_RETURN_URL = os.getenv("YOOKASSA_RETURN_URL", "https://max.ru")
+    YOOKASSA_SHOP_ID = _env_str("YOOKASSA_SHOP_ID")
+    YOOKASSA_SECRET_KEY = _env_str("YOOKASSA_SECRET_KEY")
+    YOOKASSA_RETURN_URL = _env_str("YOOKASSA_RETURN_URL", "https://max.ru")
 
     # ==================== БД ====================
-    DATABASE_URL = os.getenv("MAX_DATABASE_URL", "")
+    DATABASE_URL = _env_str("MAX_DATABASE_URL")
 
     # ==================== Цены (руб.) ====================
     PRICE_PER_GENERATION = 38
@@ -46,7 +78,7 @@ class Config:
     VIDEO_TOKEN_COST_LITE = 4
 
     # ==================== Файлы ====================
-    SHARED_DIR = os.getenv("SHARED_DIR", _PROJECT_DIR)
+    SHARED_DIR = _env_str("SHARED_DIR", _PROJECT_DIR)
     UPLOAD_DIR = os.path.join(SHARED_DIR, "uploads")
     OUTPUT_DIR = os.path.join(SHARED_DIR, "outputs")
 
